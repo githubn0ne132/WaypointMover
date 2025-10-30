@@ -44,37 +44,38 @@ local updateAccumulator = 0
 -- these would be hardware-locked and could not be called from this script.
 
 local function StartTurningLeft()
-    if currentAction == "TURNING_LEFT" then return end
     if debugMode then print("DEBUG: StartTurningLeft() called") end
-    Omagad("TurnRightStop()") 
+    Omagad("TurnRightStop()")
     Omagad("TurnLeftStart()")
-    currentAction = "TURNING_LEFT"
 end
 
 local function StartTurningRight()
-    if currentAction == "TURNING_RIGHT" then return end
     if debugMode then print("DEBUG: StartTurningRight() called") end
-    Omagad("TurnLeftStop()") 
+    Omagad("TurnLeftStop()")
     Omagad("TurnRightStart()")
-    currentAction = "TURNING_RIGHT"
 end
 
 local function StartMovingForward()
-    if currentAction == "MOVING" then return end
     if debugMode then print("DEBUG: StartMovingForward() called") end
-    Omagad("TurnLeftStop()") 
-    Omagad("TurnRightStop()") 
-    Omagad("MoveForwardStart()") 
-    currentAction = "MOVING"
+    Omagad("MoveForwardStart()")
+end
+
+local function StopTurning()
+    if debugMode then print("DEBUG: StopTurning() called") end
+    Omagad("TurnLeftStop()")
+    Omagad("TurnRightStop()")
+end
+
+local function StopMovingForward()
+    if debugMode then print("DEBUG: StopMovingForward() called") end
+    Omagad("MoveForwardStop()")
 end
 
 local function StopAllMovement()
-    if currentAction == "IDLE" then return end
     if debugMode then print("DEBUG: StopAllMovement() called from state", currentAction) end
-    Omagad("MoveForwardStop()")
-    Omagad("TurnLeftStop()")
-    Omagad("TurnRightStop()")
-    currentAction = "IDLE"
+    StopMovingForward()
+    StopTurning()
+    currentAction = "IDLE" -- This is the only place we should set IDLE
 end
 
 -- =============================================================================
@@ -115,7 +116,7 @@ local function WaypointMover_OnUpdate(self, elapsed)
     -- 1. GET CURRENT STATE
     -- This is the correct 3.3.5a function. It returns coords from 0.0 to 1.0.
     local x, y = GetPlayerMapPosition("player")
-    
+
     -- (x==0 and y==0) means "position unknown", e.g., on a transport,
     -- or if you haven't opened your map in this zone yet.
     -- (Exception: Dalaran's center is 0,0, so we check for that)
@@ -127,10 +128,10 @@ local function WaypointMover_OnUpdate(self, elapsed)
         end
         return
     end
-    
+
     -- Convert to 0-100 scale to match our waypoints
     local mapX, mapY = x * 100, y * 100
-    
+
     local currentFacing = GetPlayerFacing() -- Radians [0, 2*pi]
     local destination = waypoints[currentWaypointIndex]
 
@@ -150,7 +151,7 @@ local function WaypointMover_OnUpdate(self, elapsed)
     if distToDest < WAYPOINT_REACH_TOLERANCE then
         print("WaypointMover: Reached waypoint #" .. currentWaypointIndex)
         currentWaypointIndex = currentWaypointIndex + 1
-        
+
         -- Stop moving. The loop will re-evaluate for the *next* waypoint
         -- on the next frame.
         StopAllMovement()
@@ -173,32 +174,54 @@ local function WaypointMover_OnUpdate(self, elapsed)
     if debugMode then
         print(string.format("DEBUG: requiredTurnAngle=%.3f distToDest=%.2f", requiredTurnAngle, distToDest))
     end
-    
-    -- 5. EXECUTE MOVEMENT (The "Stop, Turn, Go" Logic)
-    
-    -- Always try to move forward unless we're WAY off course
-    if math.abs(requiredTurnAngle) > STOP_ANGLE_THRESHOLD then
-        -- Only stop completely if we're way off course
-        StopAllMovement()
-    elseif currentAction ~= "MOVING" then
-        StartMovingForward()
-    end
 
-    -- Handle turning - we can turn while moving now
-    if math.abs(requiredTurnAngle) > FACING_ANGLE_TOLERANCE then
-        -- Pick turn direction based on shortest path
-        if requiredTurnAngle > 0 then
-            StartTurningLeft()
-        else
-            StartTurningRight()
+    -- 5. EXECUTE MOVEMENT (A stricter "Stop, Turn, Go" Logic)
+
+    -- The amount we will turn in this single update frame. We use this to
+    -- anticipate the turn and stop turning early to prevent overshooting.
+    local predictedTurn = TURN_RATE_RADIANS_PER_SEC * delta
+
+    -- The core decision is based on whether we are facing the target.
+    local isFacingTarget = math.abs(requiredTurnAngle) <= FACING_ANGLE_TOLERANCE
+
+    if isFacingTarget then
+        -- We are facing the target. We should be moving.
+
+        if currentAction == "TURNING" then
+            -- We were turning, now we stop.
+            StopTurning()
         end
-    elseif currentAction == "TURNING_LEFT" or currentAction == "TURNING_RIGHT" then
-        -- Stop turning but keep moving
-        if currentAction == "MOVING" then
-            StartMovingForward() -- This will stop the turn without stopping forward movement
-        else
-            StopAllMovement()
+
+        if currentAction ~= "MOVING" then
+            -- We were not moving, now we start.
+            currentAction = "MOVING"
             StartMovingForward()
+        end
+
+    else
+        -- We are NOT facing the target. We should be turning.
+
+        if currentAction == "MOVING" then
+            -- We were moving, now we stop to turn.
+            StopMovingForward()
+        end
+
+        if currentAction ~= "TURNING" then
+            currentAction = "TURNING"
+        end
+
+        -- Now, execute the turn with predictive logic.
+        if math.abs(requiredTurnAngle) <= predictedTurn then
+            -- We are close enough, stop turning and let momentum handle it.
+            -- The next frame, isFacingTarget should be true.
+            StopTurning()
+        else
+            -- Keep turning.
+            if requiredTurnAngle > 0 then
+                StartTurningLeft()
+            else
+                StartTurningRight()
+            end
         end
     end
 end
@@ -209,7 +232,7 @@ end
 
 function WaypointMover_SlashCommand(msg)
     local msg = string.lower(msg or "")
-    
+
     if msg == "start" then
         if #waypoints == 0 then
             print("WaypointMover: No waypoints to run. Use /wpm add.")
@@ -235,15 +258,15 @@ function WaypointMover_SlashCommand(msg)
     elseif msg == "add" then
         -- This is the fixed part. We get map coords (0.0-1.0)
         local x, y = GetPlayerMapPosition("player")
-        
+
         if (x == 0 and y == 0) and (GetZoneText() ~= "Dalaran") then
             print("WaypointMover: Could not get player coordinates. Open your map once.")
             return
         end
-        
+
         -- We store them in the 0-100 scale
         local mapX, mapY = x * 100, y * 100
-        
+
     table.insert(waypoints, { x = mapX, y = mapY, zone = GetZoneText() })
     print(string.format("WaypointMover: Added waypoint #%d at (%.1f, %.1f) in zone '%s'", #waypoints, mapX, mapY, GetZoneText()))
 
@@ -270,16 +293,16 @@ function WaypointMover_SlashCommand(msg)
         else
             print("OnUpdate is NOT set on updater frame.")
         end
-        
+
     elseif msg == "tick" then
         print("Manually invoking OnUpdate (tick)")
     -- call the OnUpdate handler directly (self, elapsed)
     pcall(WaypointMover_OnUpdate, WaypointMoverUpdater, UPDATE_INTERVAL)
-        
+
     elseif msg == "debug" then
         debugMode = not debugMode
         print("WaypointMover: debug mode set to", debugMode)
-        
+
     else
         print("--- WaypointMover ---")
         print("/wpm add - Adds current location (map coords).")
