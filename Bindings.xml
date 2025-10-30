@@ -1,0 +1,5 @@
+<Bindings>
+    <Binding name="WAYPOINTMOVER" header="WAYPOINTMOVER">
+        -- You can't define slash commands in Bindings.xml
+    </Binding>
+</Bindings>

@@ -1,0 +1,8 @@
+## Interface: 30300
+## Title: WaypointMover
+## Author: (you)
+## Notes: Handles waypoint-based movement (hypothetical).
+## Version: 1.0
+
+Bindings.xml
+Core.lua
